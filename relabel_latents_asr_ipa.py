@@ -188,14 +188,12 @@ def relabel_file(lat_f, code, ipa, dry_run, min_rate, dev_state):
     tmp_f = out_f + ".tmp"
     # `text` stays the IPA string: train_voxcpm_finetune.py re-tokenizes
     # batch["text"], so putting graphemes there would silently train on the wrong
-    # units. The written transcript is published beside it as `raw_text`, and
-    # `ipa` names the training text explicitly.
+    # units. The written transcript is published beside it as `raw_text`.
     pq.write_table(pa.table({
         "id": pa.array(ids_col, type=pa.string()),
         "feat": pa.array([old_feat[k] for k in keep], type=pa.binary()),
         "feat_t": pa.array([feat_t[k] for k in keep], type=pa.int32()),
         "text": pa.array(texts, type=pa.string()),
-        "ipa": pa.array(texts, type=pa.string()),
         "raw_text": pa.array(raw_col, type=pa.string()),
         "text_ids": pa.array([tokenize(t) for t in texts], type=pa.list_(pa.int32())),
         "dataset_id": pa.array([old_did[k] for k in keep], type=pa.int32()),

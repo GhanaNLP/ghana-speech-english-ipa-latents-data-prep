@@ -148,15 +148,14 @@ Transcripts in `text` are **IPA phonemes** (space-separated, punctuation kept).
 | `feat` | binary | fp16 AudioVAE latent, shape `[feat_t, 64]`. Reconstruct: `np.frombuffer(feat, np.float16).reshape(feat_t, 64)` |
 | `feat_t` | int32 | number of latent frames (~25 per second) |
 | `text` | string | **IPA phoneme transcript** (space-separated, punctuation kept) — the training input |
-| `ipa` | string | same as `text`, named explicitly |
 | `raw_text` | string | the **original written transcript** in the language's orthography |
 | `text_ids` | list[int32] | Llama token ids of `text` (informational; train re-tokenizes) |
 | `dataset_id` | int32 | {DID_NOTE} |
 | `split` | string | `train` / `dev` (first 40 clips per language) |
 
 `text` holds IPA rather than orthography because the finetune script re-tokenizes
-`text` directly; `raw_text` is there for inspection, filtering, and training a
-grapheme model on the same latents.
+`text` directly. `raw_text` keeps the orthography available for inspection,
+filtering, and training a grapheme model on the same latents.
 
 ## Source
 {SOURCE_TEXT}

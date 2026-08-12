@@ -1,0 +1,143 @@
+"""Push the audio+text+IPA datasets: one subset per language, real train/validation splits.
+
+Unlike the latent datasets — whose `split` stays a *column* because
+`train_voxcpm_finetune.py` filters on `r["split"]` — this dataset is for general use,
+so the splits are actual HF splits and the column is dropped.
+
+`audio` is cast to the `Audio` feature so the Hub player works and
+`ds[0]["audio"]` decodes to a waveform; the FLAC bytes live in the parquet, there are
+no external file references.
+
+Env:
+  IPA_AUDIO_SRC   parquet dir produced by build_ipa_audio_datasets.py
+  A_REPO          target dataset repo
+  A_ONLY/A_EXCLUDE  comma-separated config filters (English goes to its own repo)
+  A_META_ONLY=1   only rewrite README/dataset_infos
+"""
+import glob, json, os, time
+
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "0")
+
+from datasets import Audio, DatasetDict, load_dataset
+from huggingface_hub import HfApi
+
+SRC = os.environ.get("IPA_AUDIO_SRC", "/mnt/volume_d2wey28/data/ghana-speech-ipa-audio")
+REPO = os.environ.get("A_REPO", "ghanaopendata/ghana-speech-ipa")
+PRETTY = os.environ.get("A_PRETTY", "Ghana Speech — Audio with IPA Transcripts")
+YAML_LANGS = os.environ.get("A_YAML_LANGS", "ak,ee,dag,fat,tw,ha")
+CLIPS_HOURS = os.environ.get("A_CLIPS_HOURS", "")
+LANGS = os.environ.get("A_LANGS", "")
+SOURCE_TEXT = os.environ.get("A_SOURCE_TEXT", "")
+NOTES = os.environ.get("A_NOTES", "")
+SIZE_CAT = os.environ.get("A_SIZE_CAT", "100K<n<1M")
+
+api = HfApi()
+api.create_repo(REPO, repo_type="dataset", private=False, exist_ok=True)
+
+files = sorted(glob.glob(os.path.join(SRC, "*.parquet")))
+assert files, f"no files at {SRC}"
+codes = sorted({os.path.basename(f).split("__")[0] for f in files})
+ONLY = [c for c in os.environ.get("A_ONLY", "").split(",") if c.strip()]
+EXCLUDE = [c for c in os.environ.get("A_EXCLUDE", "").split(",") if c.strip()]
+if ONLY:
+    codes = [c for c in codes if c in ONLY]
+if EXCLUDE:
+    codes = [c for c in codes if c not in EXCLUDE]
+assert codes, f"no configs left after A_ONLY={ONLY} A_EXCLUDE={EXCLUDE}"
+print(f"[audio-push] {REPO}: {len(codes)} subsets", flush=True)
+
+if os.environ.get("A_META_ONLY") != "1":
+    for code in codes:
+        cfiles = sorted(glob.glob(os.path.join(SRC, f"{code}__*.parquet")))
+        for att in range(1, 16):
+            try:
+                ds = load_dataset("parquet", data_files=cfiles, split="train")
+                dd = DatasetDict({
+                    "train": ds.filter(lambda r: r["split"] == "train"),
+                    "validation": ds.filter(lambda r: r["split"] == "dev"),
+                })
+                dd = DatasetDict({
+                    k: v.remove_columns("split").cast_column("audio", Audio(sampling_rate=16000))
+                    for k, v in dd.items()
+                })
+                dd.push_to_hub(REPO, config_name=code, commit_message=f"Add {code}")
+                print(f"[audio-push] {code}: train={len(dd['train'])} "
+                      f"validation={len(dd['validation'])}", flush=True)
+                break
+            except Exception as e:
+                print(f"[audio-push] {code} retry {att}: {type(e).__name__}: {str(e)[:120]}",
+                      flush=True)
+                time.sleep(10)
+        else:
+            raise RuntimeError(f"failed to push {code}")
+
+CARD = f"""---
+license: cc-by-4.0
+task_categories:
+- text-to-speech
+- automatic-speech-recognition
+language:
+{chr(10).join(f"- {l.strip()}" for l in YAML_LANGS.split(",") if l.strip())}
+pretty_name: {PRETTY}
+size_categories:
+- {SIZE_CAT}
+---
+
+# {PRETTY}
+
+Speech with **both** transcript forms: the original orthography and the **IPA phoneme
+sequence** read off the audio by ASR. Each **language is a subset**, with real
+`train`/`validation` splits.
+
+```python
+from datasets import load_dataset
+ds = load_dataset("{REPO}", "{codes[0]}", split="train")
+ds[0]["audio"]   # decoded waveform, 16 kHz
+ds[0]["text"]    # original orthography
+ds[0]["ipa"]     # IPA phonemes
+```
+
+- **{CLIPS_HOURS}** across {len(codes)} subsets
+- {LANGS}
+- audio: **FLAC, 16 kHz mono** (lossless re-encode of the source WAV)
+
+## Subsets (config_name = language code)
+{chr(10).join(f"- `{c}`" for c in codes)}
+
+## Format
+| column | type | notes |
+|---|---|---|
+| `id` | string | clip id (a few source shards repeat ids, so it is not a unique key) |
+| `audio` | audio | FLAC, 16 kHz mono — decodes to a waveform |
+| `text` | string | **original written transcript** in the language's orthography |
+| `ipa` | string | **IPA phonemes**, space-separated, punctuation kept |
+| `duration` | float64 | seconds |
+| `language` | string | config code |
+| `dataset_id` | int32 | language id, shared with the latent datasets |
+
+## Relationship to the latent datasets
+
+This is the audio twin of
+[`ghanaopendata/voxcpm2-ghana-ipa-latents`](https://huggingface.co/datasets/ghanaopendata/voxcpm2-ghana-ipa-latents)
+and
+[`ghanaopendata/voxcpm2-english-ipa-latents`](https://huggingface.co/datasets/ghanaopendata/voxcpm2-english-ipa-latents):
+**the same clips**, the same per-language ids, and the same train/dev assignment — those
+carry precomputed VoxCPM-2 AudioVAE latents instead of audio, for training without a
+decode step. Use this one to listen, to check transcripts, or to train anything that needs
+real audio.
+
+## Source
+{SOURCE_TEXT}
+{NOTES}
+"""
+open("/tmp/_README_ipa_audio.md", "w").write(CARD)
+for att in range(1, 16):
+    try:
+        api.upload_file(path_or_fileobj="/tmp/_README_ipa_audio.md", path_in_repo="README.md",
+                        repo_id=REPO, repo_type="dataset")
+        print("PUSH_IPA_AUDIO_DONE", flush=True)
+        break
+    except Exception as e:
+        print(f"[audio-push] meta retry {att}: {type(e).__name__}: {str(e)[:120]}", flush=True)
+        time.sleep(10)
