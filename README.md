@@ -4,14 +4,27 @@ Data prep for the **VoxCPM-2 Ghanaian TTS** finetune: turn raw speech corpora in
 **precomputed AudioVAE latents paired with IPA transcripts**, so training never
 decodes audio or runs the VAE.
 
-Produces two datasets on the Hub:
+Produces four datasets on the Hub — the same 418,265 clips in two forms:
 
-| dataset | subsets | clips | hours |
-|---|---|---|---|
-| [`ghanaopendata/voxcpm2-ghana-ipa-latents`](https://huggingface.co/datasets/ghanaopendata/voxcpm2-ghana-ipa-latents) | 42 Ghanaian languages | 365,295 | ~748 |
-| [`ghanaopendata/voxcpm2-english-ipa-latents`](https://huggingface.co/datasets/ghanaopendata/voxcpm2-english-ipa-latents) | Ghanaian English | 52,970 | ~201 |
+| dataset | contents | subsets | clips | hours |
+|---|---|---|---|---|
+| [`ghanaopendata/voxcpm2-ghana-ipa-latents`](https://huggingface.co/datasets/ghanaopendata/voxcpm2-ghana-ipa-latents) | AudioVAE latents | 42 Ghanaian languages | 365,295 | ~748 |
+| [`ghanaopendata/voxcpm2-english-ipa-latents`](https://huggingface.co/datasets/ghanaopendata/voxcpm2-english-ipa-latents) | AudioVAE latents | Ghanaian English | 52,970 | ~201 |
+| [`ghanaopendata/ghana-speech-ipa`](https://huggingface.co/datasets/ghanaopendata/ghana-speech-ipa) | **audio** + text + IPA | 42 Ghanaian languages | 365,295 | ~748 |
+| [`ghanaopendata/ghana-english-speech-ipa`](https://huggingface.co/datasets/ghanaopendata/ghana-english-speech-ipa) | **audio** + text + IPA | Ghanaian English | 52,970 | ~201 |
 
-Both are consumed by `train_voxcpm_finetune.py` with `train_manifest: ghana-latents`.
+The **latent** datasets are consumed by `train_voxcpm_finetune.py` with
+`train_manifest: ghana-latents` — no audio decoding or VAE pass at train time. The
+**audio** datasets are the same clips with real FLAC audio, for listening, checking
+transcripts, or training anything that is not VoxCPM-2.
+
+Two deliberate differences between the pairs:
+
+- the latents keep `split` as a **column**, because `train_voxcpm_finetune.py` filters on
+  `r["split"]`; the audio datasets use real `train`/`validation` **splits**
+- in the latents `text` holds the **IPA** (the trainer re-tokenizes `text` directly, so
+  graphemes there would silently train on the wrong units) with the orthography in
+  `raw_text`; the audio datasets name them `ipa` and `text`
 
 ## Pipeline
 
@@ -30,7 +43,12 @@ ghana-speech (audio parquets)
       ├─ relabel_latents_asr_ipa.py ────► voxcpm2-ipa-latents-asr/*.parquet
       │    swap transcripts WITHOUT re-encoding; drop unlabelable rows
       │
-      └─ push_latents_v2.py ────────────► the two Hub datasets
+      ├─ push_latents_v2.py ────────────► the two latent datasets
+      │
+      ├─ build_ipa_audio_datasets.py ───► ghana-speech-ipa-audio/*.parquet
+      │    same clips, WAV -> FLAC, audio + orthography + IPA
+      │
+      └─ push_ipa_audio.py ─────────────► the two audio datasets
 ```
 
 `build_english_ipa_dataset.py` prepares the English side as a 43rd config;
