@@ -35,6 +35,24 @@ SIZE_CAT = os.environ.get("A_SIZE_CAT", "100K<n<1M")
 api = HfApi()
 api.create_repo(REPO, repo_type="dataset", private=False, exist_ok=True)
 
+if os.environ.get("A_WIPE") == "1":
+    # push_to_hub replaces the shards of the configs it writes, but leaves files from
+    # any config/split it is not touching. After a schema or row-count change that
+    # means stale shards linger and the viewer serves a mix of old and new. Delete
+    # everything first, in one commit, so the push is a true replace rather than a
+    # merge. The repo itself survives, keeping its URL, likes and discussions.
+    from huggingface_hub import CommitOperationDelete
+
+    stale = [f for f in api.list_repo_files(REPO, repo_type="dataset")
+             if f != ".gitattributes"]
+    if stale:
+        api.create_commit(
+            REPO, repo_type="dataset",
+            operations=[CommitOperationDelete(path_in_repo=f) for f in stale],
+            commit_message="wipe before full re-push (avoid mixing old and new shards)",
+        )
+        print(f"[audio-push] wiped {len(stale)} existing files from {REPO}", flush=True)
+
 files = sorted(glob.glob(os.path.join(SRC, "*.parquet")))
 assert files, f"no files at {SRC}"
 codes = sorted({os.path.basename(f).split("__")[0] for f in files})
@@ -119,9 +137,9 @@ ds[0]["ipa"]     # IPA phonemes
 ## Relationship to the latent datasets
 
 This is the audio twin of
-[`ghanaopendata/voxcpm2-ghana-ipa-latents`](https://huggingface.co/datasets/ghanaopendata/voxcpm2-ghana-ipa-latents)
+[`ghanaopendata/voxcpm2-ghana-speech-ipa-latents`](https://huggingface.co/datasets/ghanaopendata/voxcpm2-ghana-speech-ipa-latents)
 and
-[`ghanaopendata/voxcpm2-english-ipa-latents`](https://huggingface.co/datasets/ghanaopendata/voxcpm2-english-ipa-latents):
+[`ghanaopendata/voxcpm2-ghana-english-ipa-latents`](https://huggingface.co/datasets/ghanaopendata/voxcpm2-ghana-english-ipa-latents):
 **the same clips**, the same per-language ids, and the same train/dev assignment — those
 carry precomputed VoxCPM-2 AudioVAE latents instead of audio, for training without a
 decode step. Use this one to listen, to check transcripts, or to train anything that needs

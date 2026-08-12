@@ -31,11 +31,13 @@ Two deliberate differences between the pairs:
 ```
 ghana-speech (audio parquets)
       │
-      ├─ transcribe_ghana_gpu_asr.py ────► ghana-speech-ASR-IPA/<code>/*.jsonl
-      │    GPU CTC phoneme ASR, IPA read off the actual audio
+      ├─ ghana-ipa-asr batch ───────────► ghana-speech-ASR-IPA2/<code>/*.parquet
+      │    GPU CTC phoneme ASR at ~2100x realtime, IPA read off the actual audio.
+      │    Driver: asr2.sh. (transcribe_ghana_gpu_asr.py is the superseded version —
+      │    it skipped input normalisation; see below.)
       │
-      ├─ merge_asr_ipa.py ──────────────► ghana-speech-IPA/<code>/*.parquet
-      │    id → IPA lookup, replaces the old g2p labels
+      ├─ merge_asr2_ipa.py ─────────────► ghana-speech-IPA/<code>/*.parquet
+      │    (shard, row) → id → IPA lookup, replaces the old g2p labels
       │
       ├─ precompute_voxcpm2_ipa_latents.py ──► voxcpm2-ipa-latents/*.parquet
       │    AudioVAE encode, 20 h cap per language  (the expensive step)
@@ -50,6 +52,14 @@ ghana-speech (audio parquets)
       │
       └─ push_ipa_audio.py ─────────────► the two audio datasets
 ```
+
+`finish_all.sh` chains merge → relabel → rebuild → push → server-side duplication to a
+second org, computing the card counts from the built data so they cannot go stale.
+
+`build_ipa_from_sidecar.py` is the generic version of the same join for **any** HF audio
+dataset: point `ghana-ipa-asr batch` at its shards, then attach the resulting IPA back onto
+audio + original transcript. Joins on `(shard, row)`, so it works on datasets with no id
+column or repeated ids.
 
 `build_english_ipa_dataset.py` prepares the English side as a 43rd config;
 `transcribe_english_codeswitch_asr.py` and `transcribe_ghana_asr.py` are the earlier
@@ -100,26 +110,31 @@ there is speech no transcript accounts for. So the retry output is not used and 
 are dropped, along with rows under 2 phonemes/sec. Corpus phoneme rate after filtering:
 median 9.6/sec, p1 3.1.
 
-## Known limitation — transcription accuracy
+## Transcription: use `ghana-ipa-asr batch`, not the script in here
 
-`transcribe_ghana_gpu_asr.py` feeds **raw waveforms** to the recogniser, but that encoder
-was trained with per-utterance normalisation (`normalize_audio: true` — zero mean, unit
-variance). Raw input yields fluent-looking IPA that is measurably worse: **~12.2% UER vs
-~1.7%**, per [`GhanaNLP/phoneme-asr-batch`](https://github.com/GhanaNLP/phoneme-asr-batch),
-which documents this failure mode. Confirmed here — normalised input recovers pause commas,
-aspiration (`kʰ` where raw gives plain `k`) and glottal stops that raw input drops:
+`transcribe_ghana_gpu_asr.py` is **superseded and kept only for history.** It drove the raw
+ONNX graph through onnxruntime-gpu and fed it **raw waveforms**, but that encoder was trained
+with per-utterance normalisation (`normalize_audio: true` — zero mean, unit variance). Raw
+input yields fluent-looking IPA that is measurably worse — **~12.2% UER against ~1.7%** — and
+it published four datasets that way before anyone noticed. Normalised input recovers pause
+commas, aspiration (`kʰ` where raw gives plain `k`) and glottal stops:
 
 ```
 raw : h e n o k m e t ɪ s a l a , l a m e k .
 norm: h e n o k , m e t ɪ s a l a , l a m e k .
 ```
 
-The published transcripts were produced **before** this was found, so treat them as
-good-but-noisy. Fixing it means normalising per clip (statistics over valid samples only,
-never the zero padding) and re-running the ASR → merge → relabel → push chain.
+The datasets were re-transcribed on 2026-08-12 with
+[`GhanaNLP/ghana-ipa-asr`](https://github.com/GhanaNLP/ghana-ipa-asr):
 
-`GhanaNLP/phoneme-asr-batch` already does batch GPU IPA transcription properly; prefer it
-over `transcribe_ghana_gpu_asr.py` for new work.
+```bash
+ghana-ipa-asr validate --shard <shard>.parquet --n 48   # 1.8% UER vs reference decoder
+ghana-ipa-asr batch --data <dir-of-shards> --out <outdir>
+```
+
+That package now owns the batch path (~2100× realtime on one H200, measured on this corpus)
+and keeps normalisation in a single `frontend.py` that every inference path calls, so it
+cannot be skipped again. Use it for new work; do not resurrect the script here.
 
 ## Environment
 

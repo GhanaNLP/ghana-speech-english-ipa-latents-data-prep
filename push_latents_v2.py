@@ -7,7 +7,10 @@ from datasets.info import DatasetInfo
 
 SRC = os.environ.get("V2_SRC", "/mnt/volume_d2wey28/data/voxcpm2-ipa-latents")
 GLOB = os.environ.get("V2_GLOB", "*.parquet")
-REPO = os.environ.get("V2_REPO", "ghanaopendata/voxcpm2-ghana-ipa-latents")
+# Canonical repo id. This was renamed on the Hub; pushing to the old name still works
+# (the Hub follows the redirect) but the datasets-server 404s on a stale alias with
+# "The dataset has been renamed", which silently breaks the dataset viewer.
+REPO = os.environ.get("V2_REPO", "ghanaopendata/voxcpm2-ghana-speech-ipa-latents")
 PRETTY = os.environ.get("V2_PRETTY", "VoxCPM2 Ghana — Precomputed AudioVAE Latents")
 LANGS = os.environ.get("V2_LANGS",
     "42 Ghanaian languages (Akuapem Twi, Asante Twi, Anyin, Avatime, Bassar-Ntcham, "
@@ -23,7 +26,7 @@ PHONEMIZATION = os.environ.get("V2_PHONEMIZATION",
     "- English is phonemized with "
     "[`GhanaNLP/ghana-english-g2p`](https://github.com/GhanaNLP/ghana-english-g2p) "
     "(curated lexicon + espeak fallback) and published separately at "
-    "`ghanaopendata/voxcpm2-english-ipa-latents`.")
+    "`ghanaopendata/voxcpm2-ghana-english-ipa-latents`.")
 SOURCE_TEXT = os.environ.get("V2_SOURCE_TEXT",
     "Derived from the `ghana-speech` audio parquets and their `ghana-speech-IPA` "
     "phonemizations, capped at 20 h per language.")
@@ -35,6 +38,24 @@ if os.environ.get("V2_RESET") == "1":
     print(f"[push] deleting existing {REPO} (reset)", flush=True)
     api.delete_repo(REPO, repo_type="dataset", missing_ok=True)
 api.create_repo(REPO, repo_type="dataset", private=False, exist_ok=True)
+
+if os.environ.get("V2_WIPE") == "1":
+    # push_to_hub replaces the shards of the configs it writes, but leaves files from
+    # any config/split it is not touching — so after a schema or row-count change the
+    # repo would serve a mix of old and new. Delete everything first, in one commit,
+    # making the push a true replace. The repo keeps its URL, likes and discussions.
+    from huggingface_hub import CommitOperationDelete
+
+    stale = [f for f in api.list_repo_files(REPO, repo_type="dataset")
+             if f != ".gitattributes"]
+    if stale:
+        api.create_commit(
+            REPO, repo_type="dataset",
+            operations=[CommitOperationDelete(path_in_repo=f) for f in stale],
+            commit_message="wipe before full re-push (avoid mixing old and new shards)",
+        )
+        print(f"[push] wiped {len(stale)} existing files from {REPO}", flush=True)
+
 print(f"[push] {REPO} (public), subset per language", flush=True)
 
 files = sorted(glob.glob(os.path.join(SRC, GLOB)))
