@@ -1,0 +1,110 @@
+# ghana-speech-english-ipa-latents-data-prep
+
+Data prep for the **VoxCPM-2 Ghanaian TTS** finetune: turn raw speech corpora into
+**precomputed AudioVAE latents paired with IPA transcripts**, so training never
+decodes audio or runs the VAE.
+
+Produces two datasets on the Hub:
+
+| dataset | subsets | clips | hours |
+|---|---|---|---|
+| [`ghanaopendata/voxcpm2-ghana-ipa-latents`](https://huggingface.co/datasets/ghanaopendata/voxcpm2-ghana-ipa-latents) | 42 Ghanaian languages | 365,295 | ~748 |
+| [`ghanaopendata/voxcpm2-english-ipa-latents`](https://huggingface.co/datasets/ghanaopendata/voxcpm2-english-ipa-latents) | Ghanaian English | 52,970 | ~201 |
+
+Both are consumed by `train_voxcpm_finetune.py` with `train_manifest: ghana-latents`.
+
+## Pipeline
+
+```
+ghana-speech (audio parquets)
+      │
+      ├─ transcribe_ghana_gpu_asr.py ────► ghana-speech-ASR-IPA/<code>/*.jsonl
+      │    GPU CTC phoneme ASR, IPA read off the actual audio
+      │
+      ├─ merge_asr_ipa.py ──────────────► ghana-speech-IPA/<code>/*.parquet
+      │    id → IPA lookup, replaces the old g2p labels
+      │
+      ├─ precompute_voxcpm2_ipa_latents.py ──► voxcpm2-ipa-latents/*.parquet
+      │    AudioVAE encode, 20 h cap per language  (the expensive step)
+      │
+      ├─ relabel_latents_asr_ipa.py ────► voxcpm2-ipa-latents-asr/*.parquet
+      │    swap transcripts WITHOUT re-encoding; drop unlabelable rows
+      │
+      └─ push_latents_v2.py ────────────► the two Hub datasets
+```
+
+`build_english_ipa_dataset.py` prepares the English side as a 43rd config;
+`transcribe_english_codeswitch_asr.py` and `transcribe_ghana_asr.py` are the earlier
+CPU/sherpa transcription paths, kept for reference.
+
+## Two things here are non-obvious
+
+### Relabelling latents without re-encoding
+
+The latents were originally built from `ghana-g2p` *predicted* IPA. Replacing those with
+ASR-read IPA should not cost another VAE pass — the `feat` column is unaffected. But the
+latent parquets carried **no `id` column**, and the g2p text that drove the original row
+filter had been deleted, so the surviving-row set could not be re-simulated. Naive
+positional matching silently shifts labels wherever ASR and g2p coverage differ (~0.04%
+of clips), corrupting every later row in a shard.
+
+`relabel_latents_asr_ipa.py` instead recovers each row's clip id by **greedy duration
+subsequence matching**. The precompute stored
+
+```
+feat_t = ceil(n_samples / patch_len) * patch_size     # 2560, 4
+```
+
+which is derivable from the audio **header** alone — no decode, no VAE. The old `feat_t`
+sequence is an in-order subsequence of the shard's decodable-clip durations, so one walk
+recovers the mapping. A duration collision can mislabel a single row but resynchronises
+immediately, so errors stay local instead of cascading.
+
+Result: **445,492 / 445,492 rows aligned**, `feat` bytes bit-identical, and the recovered
+`raw_text` word count correlates **0.904** with clip duration (shuffled control: 0.002) —
+an independent confirmation the ids are right.
+
+Published rows therefore carry both representations: `text`/`ipa` (phonemes, the training
+input) and `raw_text` (the original orthography), plus `id` so the no-id problem never
+recurs. `text` stays IPA because the finetune script re-tokenizes `text` directly — putting
+graphemes there would silently train on the wrong units.
+
+### Why 6.1% of clips are dropped rather than relabelled
+
+4% of clips came back with no phonemes at all. Those are **not** ASR weaknesses — they are
+source-level segmentation failures. Their written transcript averages **1.14 words/sec**
+against 2.95 for clips that decoded (e.g. 8 s of audio labelled `"1 KORINTOFƆ 1."`, 28 s
+labelled a single short sentence), so the old g2p label was equally wrong.
+
+`transcribe_retry_empty_asr.py` retries them with long clips split at low-energy cut
+points; it recovers ~57%, but at **half** the phoneme density — still incomplete, because
+there is speech no transcript accounts for. So the retry output is not used and those rows
+are dropped, along with rows under 2 phonemes/sec. Corpus phoneme rate after filtering:
+median 9.6/sec, p1 3.1.
+
+## Known limitation — transcription accuracy
+
+`transcribe_ghana_gpu_asr.py` feeds **raw waveforms** to the recogniser, but that encoder
+was trained with per-utterance normalisation (`normalize_audio: true` — zero mean, unit
+variance). Raw input yields fluent-looking IPA that is measurably worse: **~12.2% UER vs
+~1.7%**, per [`GhanaNLP/phoneme-asr-batch`](https://github.com/GhanaNLP/phoneme-asr-batch),
+which documents this failure mode. Confirmed here — normalised input recovers pause commas,
+aspiration (`kʰ` where raw gives plain `k`) and glottal stops that raw input drops:
+
+```
+raw : h e n o k m e t ɪ s a l a , l a m e k .
+norm: h e n o k , m e t ɪ s a l a , l a m e k .
+```
+
+The published transcripts were produced **before** this was found, so treat them as
+good-but-noisy. Fixing it means normalising per clip (statistics over valid samples only,
+never the zero padding) and re-running the ASR → merge → relabel → push chain.
+
+`GhanaNLP/phoneme-asr-batch` already does batch GPU IPA transcription properly; prefer it
+over `transcribe_ghana_gpu_asr.py` for new work.
+
+## Environment
+
+Built for a single H200 (140 GB VRAM, CUDA 12.8), bf16 + TF32, one virtualenv per project,
+with data and checkpoints on a large volume rather than root. Paths are currently
+hardcoded to that machine's layout (`/mnt/volume_d2wey28/...`).
