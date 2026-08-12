@@ -118,6 +118,16 @@ print(f"[push] wrote dataset_infos.json for {len(infos)} configs", flush=True)
 YAML_LANGS = os.environ.get("V2_YAML_LANGS", "ak,ee,dag,fat,tw,ha")
 # appended verbatim after the Source section (known limitations, caveats, ...)
 NOTES = os.environ.get("V2_NOTES", "")
+
+# push_to_hub registers each subset by writing a `configs:` block into the README's YAML,
+# and this script then overwrites that README — which de-registers every subset, so
+# load_dataset(repo, "<language>") fails with "Available: ['default']" and the viewer
+# errors. So the block has to be regenerated here.
+CONFIGS_YAML = "configs:\n" + "\n".join(
+    f"- config_name: {c}\n  data_files:\n  - split: train\n    path: {c}/train-*"
+    for c in codes
+)
+
 CARD = f"""---
 license: cc-by-4.0
 task_categories:
@@ -127,6 +137,7 @@ language:
 pretty_name: {PRETTY}
 size_categories:
 - 100K<n<1M
+{CONFIGS_YAML}
 ---
 
 # {PRETTY}

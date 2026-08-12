@@ -90,6 +90,17 @@ if os.environ.get("A_META_ONLY") != "1":
         else:
             raise RuntimeError(f"failed to push {code}")
 
+# push_to_hub registers each subset by writing a `configs:` block into the README's YAML,
+# and this script then overwrites that README — which de-registers every subset, so
+# load_dataset(repo, "<language>") fails with "Available: ['default']" and the viewer
+# errors. So the block has to be regenerated here, splits included.
+CONFIGS_YAML = "configs:\n" + "\n".join(
+    f"- config_name: {c}\n  data_files:\n"
+    f"  - split: train\n    path: {c}/train-*\n"
+    f"  - split: validation\n    path: {c}/validation-*"
+    for c in codes
+)
+
 CARD = f"""---
 license: cc-by-4.0
 task_categories:
@@ -100,6 +111,7 @@ language:
 pretty_name: {PRETTY}
 size_categories:
 - {SIZE_CAT}
+{CONFIGS_YAML}
 ---
 
 # {PRETTY}
